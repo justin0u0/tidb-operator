@@ -608,8 +608,12 @@ func (bt *backupTracker) queryAllLogBackupKeys(client pdapi.PDEtcdClient, name s
 	// Process query results
 	for result := range resultCh {
 		if result.err != nil {
+			// A failed info query is indistinguishable from a deleted task, so it must not produce a state.
+			if result.key == "info" {
+				return nil, fmt.Errorf("query etcd key type %s failed: %w", result.key, result.err)
+			}
 			klog.Warningf("query etcd key type %s failed: %v", result.key, result.err)
-			// Don't fail on individual key errors, continue processing
+			// Don't fail on other individual key errors, continue processing
 			continue
 		}
 

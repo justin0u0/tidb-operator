@@ -16,6 +16,7 @@ package backup
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -208,6 +209,20 @@ func TestQueryAllLogBackupKeys(t *testing.T) {
 		// Should handle gracefully, checkpoint stays 0
 		if state.CheckpointTS != 0 {
 			t.Errorf("expected CheckpointTS 0 for invalid data, got %d", state.CheckpointTS)
+		}
+	})
+
+	t.Run("info query error", func(t *testing.T) {
+		mockClient := &mockPDEtcdClient{
+			getError: errors.New("context deadline exceeded"),
+		}
+
+		state, err := bt.queryAllLogBackupKeys(mockClient, "test-backup")
+		if err == nil {
+			t.Fatal("expected an error when the info key query fails")
+		}
+		if state != nil {
+			t.Errorf("expected no state on query error, got %+v", state)
 		}
 	})
 
@@ -647,6 +662,51 @@ func TestDoubleCheckInconsistencyMechanism(t *testing.T) {
 	// Check flag is cleared
 	if dep.inconsistencyDetected {
 		t.Error("Expected inconsistencyDetected to be false after correction")
+	}
+}
+
+func TestSyncLogBackupStateEtcdError(t *testing.T) {
+	bt := &backupTracker{
+		logBackups: make(map[string]*trackDepends),
+	}
+
+	backup := &v1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-backup",
+			Namespace: "default",
+		},
+		Spec: v1alpha1.BackupSpec{
+			Mode: v1alpha1.BackupModeLog,
+		},
+		Status: v1alpha1.BackupStatus{
+			Phase: v1alpha1.BackupRunning,
+		},
+	}
+
+	bt.logBackups[genLogBackupKey("default", "test-backup")] = &trackDepends{
+		tc: &v1alpha1.TidbCluster{},
+		etcdClient: &mockPDEtcdClient{
+			getError: errors.New("context deadline exceeded"),
+		},
+	}
+
+	updateCalls := 0
+	bt.statusUpdater = &mockStatusUpdater{
+		updateFunc: func(backup *v1alpha1.Backup, condition *v1alpha1.BackupCondition, status *controller.BackupUpdateStatus) error {
+			updateCalls++
+			return nil
+		},
+	}
+
+	canSkip, err := bt.SyncLogBackupState(backup)
+	if err == nil {
+		t.Fatal("expected an error when etcd is unavailable")
+	}
+	if canSkip {
+		t.Error("expected not to skip when the state is unknown")
+	}
+	if updateCalls != 0 {
+		t.Errorf("expected the backup not to be marked failed, got %d status updates", updateCalls)
 	}
 }
 
